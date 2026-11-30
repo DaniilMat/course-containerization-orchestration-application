@@ -38,3 +38,4 @@ Thumbs.db
 *.bbl
 *.blg
 .env
+k8s/app-secret.yaml

@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: matveev-config
+data:
+  APP_OWNER: "matveev"
+  PORT: "8059"
+  REDIS_URL: "redis://matveev-redis:6379/0"
+  CACHE_TTL: "120"
+  POSTGRES_USER: "user_59"
+  POSTGRES_DB: "matveev59"
