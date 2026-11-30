@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: matveev-redis
+spec:
+  type: ClusterIP
+  selector:
+    app: matveev-redis
+  ports:
+    - port: 6379
+      targetPort: 6379

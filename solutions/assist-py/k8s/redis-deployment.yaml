@@ -1,0 +1,26 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: matveev-redis
+  labels:
+    app: matveev-redis
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: matveev-redis
+  template:
+    metadata:
+      labels:
+        app: matveev-redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          ports:
+            - containerPort: 6379
+          readinessProbe:
+            exec:
+              command: ["redis-cli", "ping"]
+            initialDelaySeconds: 3
+            periodSeconds: 5
