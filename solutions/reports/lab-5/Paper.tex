@@ -1,0 +1,324 @@
+% Замените поясняющий текст собственными результатами.
+% В шаблоне нет готового решения и обязательных внешних изображений.
+\reportelement{Введение}
+
+Цель: развернуть приложение из ЛР №4 (FastAPI + PostgreSQL + Redis) в локальном кластере Kubernetes, используя стандартные ресурсы K8s вместо Docker Compose; персональные параметры указаны в таблице~\ref{tab:parameters}.
+
+\begin{table}[H]
+  \caption{Персональные параметры}\label{tab:parameters}
+  \centering
+  \begin{tabularx}{\textwidth}{|p{0.46\textwidth}|X|}
+    \hline
+    Параметр & Значение\\ \hline
+    Номер ИСУ & \StudentISU\\ \hline
+    Персональный порт (PostgreSQL) & 5489\\ \hline
+    Персональный порт (Redis) & 6429\\ \hline
+    Персональный порт (приложение-ассистент) & 8059\\ \hline
+    Персональный префикс & matveev\\ \hline
+    Секретный ключ & secret59matveev\\ \hline
+    Имя базы данных & matveev59\\ \hline
+  \end{tabularx}
+\end{table}
+
+Результат хранится в ветке \texttt{lab-\LabNumber} своего форка:
+\url{\RepositoryURL}.
+
+\chapter{Ход выполнения}
+\section{Предварительные требования}
+
+На рисунке~\ref{fig:code1} загрузил \texttt{kubectl}, сделал бинарный 
+файл исполняемым, перепестил в директорию из переменной
+окружения PATH и проверил установку.
+
+\reportscreenshot{Screenshot_1.png}{Установка}{fig:code1}
+
+На рисунке~\ref{fig:code2} установил \texttt{minikube}.
+
+\reportscreenshot{Screenshot_2.png}{Установка}{fig:code2}
+
+На рисунке~\ref{fig:code3} запустил кластер.
+
+\reportscreenshot{Screenshot_3.png}{Запуск}{fig:code3}
+
+\section{Подготовка образа}
+
+Собрал образ и загрузил в \texttt{minikube}. На рисунке~\ref{fig:code4}
+изображен образ и архитектура.
+
+\reportscreenshot{Screenshot_4.png}{Сборка}{fig:code4}
+
+\section{Развертывание базы данных и кэша}
+
+На этом этапе в кластере Kubernetes развёрнуты PostgreSQL и Redis. 
+Для каждого сервиса создан \texttt{Deployment}, для внутренней 
+связи между подами "--- \texttt{Service} типа \texttt{ClusterIP}. 
+Для PostgreSQL дополнительно создан \texttt{PersistentVolumeClaim}, 
+чтобы данные хранились вне пода и переживали его пересоздание. 
+Параметры подключения (пользователь, база, пароль) берутся из 
+\texttt{ConfigMap} и \texttt{Secret}, описанных в следующем пункте.
+
+Файл \texttt{k8s/postgres-pvc.yaml}, изображенный на 
+рисунке~\ref{fig:code5}, запрашивает 1~ГиБ постоянного 
+хранилища. Режим \texttt{ReadWriteOnce} означает, что том 
+подключается к одной ноде.
+
+\reportscreenshot{Screenshot_5.png}{Файл}{fig:code5}
+
+Файл \texttt{k8s/postgres-deployment.yaml}, изображенный на 
+рисунке~\ref{fig:code6}, описывает под с одной 
+репликой. Стратегия \texttt{Recreate} выбрана потому, что том 
+доступен только одному поду, старый под удаляется до запуска 
+нового. Переменная \texttt{PGDATA} указывает на подкаталог тома, 
+чтобы служебный каталог \texttt{lost+found} не мешал инициализации 
+базы. Готовность проверяется командой \texttt{pg\_isready}.
+
+\reportscreenshot{Screenshot_6.png}{Файл}{fig:code6}
+
+Файл \texttt{k8s/postgres-service.yaml}, изображенный на
+рисунке~\ref{fig:code7}, задаёт стабильный адрес 
+базы внутри кластера. Имя ресурса \texttt{matveev-postgres} 
+используется приложением в строке подключения, как имя сервиса 
+\texttt{db} в Docker Compose.
+
+\reportscreenshot{Screenshot_7.png}{Файл}{fig:code7}
+
+Файл \texttt{k8s/redis-deployment.yaml} изображен на 
+рисунке~\ref{fig:code8}.
+
+\reportscreenshot{Screenshot_8.png}{Файл}{fig:code8}
+
+Файл \texttt{k8s/redis-service.yaml} изображен на 
+рисунке~\ref{fig:code9}.
+
+\reportscreenshot{Screenshot_9.png}{Файл}{fig:code9}
+
+\section{Развёртывание приложения}
+
+На этом этапе в кластере развёрнуто приложение на FastAPI. 
+Нечувствительные настройки вынесены в \texttt{ConfigMap}, 
+чувствительные данные "--- в \texttt{Secret}. \texttt{Deployment} 
+получает все переменные окружения из этих двух ресурсов, а доступ 
+с хоста обеспечивает \texttt{Service} типа \texttt{NodePort}.
+
+В \texttt{ConfigMap} (рисунок~\ref{fig:code10}) хранятся владелец приложения, порт, адрес 
+Redis, время жизни кэша и параметры базы данных, кроме пароля. 
+Адрес \texttt{matveev-redis} является именем сервиса Redis.
+
+\reportscreenshot{Screenshot_10.png}{Файл}{fig:code10}
+
+В \texttt{Secret} лежат секретный ключ приложения и пароль базы 
+данных. Рабочий файл \texttt{app-secret.yaml} добавлен в 
+\texttt{.gitignore}, а в репозитории хранится только образец 
+\texttt{app-secret.example.yaml} (рисунок~\ref{fig:code11}) с 
+учебными значениями. Поле \texttt{stringData} позволяет 
+записывать значения открытым текстом, Kubernetes сам кодирует их 
+в base64.
+
+\reportscreenshot{Screenshot_11.png}{Файл}{fig:code11}
+
+Файл \texttt{k8s/app-deployment.yaml} (рисунок~\ref{fig:code12}) 
+запускает образ \texttt{matveev-assistant:v5}, предварительно 
+загруженный в 
+minikube. Политика \texttt{IfNotPresent} запрещает скачивать 
+образ из интернета, если он уже есть на ноде. Строка подключения 
+\texttt{DATABASE\_URL} собирается из переменных, объявленных выше 
+в списке (синтаксис \texttt{\$(ИМЯ)}), поэтому пароль нигде не 
+записан открытым текстом в манифесте.
+
+\reportscreenshot{Screenshot_12.png}{Файл}{fig:code12}
+
+Сервис типа \texttt{NodePort} (рисунок~\ref{fig:code13}) 
+открывает приложение на порту ноды 
+30059, что позволяет обращаться к нему с хоста через 
+\texttt{minikube service}.
+
+\reportscreenshot{Screenshot_13.png}{Файл}{fig:code13}
+
+На рисунке~\ref{fig:code14} применил все манифесты.
+
+\reportscreenshot{Screenshot_14.png}{Терминал}{fig:code14}
+
+\section{Проверка}
+
+На этом этапе проверена работоспособность приложения в кластере: 
+состояние ресурсов, логи пода (рисунок~\ref{fig:code15}), доступ 
+с хоста и все эндпоинты (рисунок~\ref{fig:code16}), 
+которые использовались в ЛР№4. Доступ с хоста организован через 
+\texttt{minikube service}. При драйвере Docker на Linux эта 
+команда создаёт туннель на случайный локальный порт, поэтому 
+терминал с ней остаётся открытым, а запросы выполняются из 
+второго терминала.
+
+\reportscreenshot{Screenshot_15.png}{Проверка}{fig:code15}
+
+Все поды (\texttt{matveev-postgres}, \texttt{matveev-redis}, 
+\texttt{matveev-assistant}) находятся в состоянии 
+\texttt{Running}, \texttt{Deployment} "--- в состоянии 
+\texttt{READY 1/1}. В логах приложения видны успешный запуск 
+сервера и обработанные запросы. Команда \texttt{minikube service matveev-assistant --url} выводит адрес вида 
+\texttt{http://127.0.0.1:<порт>}. Порт назначается случайно при 
+каждом запуске, поэтому дальше он подставляется в переменную 
+\texttt{URL}.
+
+\reportscreenshot{Screenshot_16.png}{Проверка}{fig:code16}
+
+Чтобы убедиться, что данные PostgreSQL хранятся в 
+\texttt{Persistent} \texttt{VolumeClaim}, под базы данных был удалён и 
+пересоздан \texttt{Deployment}'ом, после чего заметки были 
+прочитаны повторно (рисунок~\ref{fig:code17}).
+
+\reportscreenshot{Screenshot_17.png}{Проверка}{fig:code17}
+
+Заметка осталась в списке, так как файлы базы находятся на томе, 
+а не в файловой системе пода.
+
+\section{Пробы работоспособности (readiness и liveness)}
+
+В ЛР№2 проверка здоровья выполнялась инструкцией 
+\texttt{HEALTHCHECK} в образе. В Kubernetes для этого 
+используются пробы (probes), которые выполняет \texttt{kubelet}. 
+В контейнер приложения добавлены две пробы, обе обращаются к 
+эндпоинту \texttt{/health}.
+
+В \texttt{k8s/app-deployment.yaml} добален фрагмент, изобарженный 
+на рисунке~\ref{fig:code18}.
+
+\reportscreenshot{Screenshot_18.png}{Фрагмент}{fig:code18}
+
+Эндпоинт \texttt{/health} возвращает код 200, если доступны 
+PostgreSQL и Redis, и код 503 в противном случае. Поэтому проба 
+считается успешной только тогда, когда приложение действительно 
+способно обслуживать запросы. Liveness-проба стартует позже 
+(через 15 секунд) и срабатывает реже, чтобы медленный запуск 
+приложения не приводил к лишним перезапускам.
+
+Примененил манифест и проверил на рисунке~\ref{fig:code19}.
+
+\reportscreenshot{Screenshot_19.png}{Проверка}{fig:code19}
+
+В выводе \texttt{kubectl describe pod} в блоке \texttt{Conditions}
+ присутствует строка \texttt{Ready: True}, а в описании 
+ контейнера видны параметры обеих проб (строки \texttt{Liveness} 
+ и \texttt{Readiness}) с путём \texttt{/health}.
+
+\begin{table}[H]
+  \caption{Сравнение readiness и liveness проб}
+  \centering
+  \begin{tabular}{|p{3.2cm}|p{5.8cm}|p{5.8cm}|}
+    \hline
+    & \textbf{readinessProbe} & \textbf{livenessProbe} \\
+    \hline
+    Вопрос & Готов ли под принимать трафик? & Жив ли процесс, не завис ли он? \\
+    \hline
+    При неудаче & Под исключается из эндпоинтов \texttt{Service}, запросы на него не приходят. Контейнер \textbf{не перезапускается} & \texttt{kubelet} \textbf{перезапускает контейнер} \\
+    \hline
+    После восстановления & Под возвращается в балансировку автоматически & Контейнер запускается заново, счётчик перезапусков растёт \\
+    \hline
+    Когда нужна & Старт приложения, временная недоступность БД или Redis, прогрев кэша & Взаимная блокировка, бесконечный цикл, зависание, из которого приложение не выйдет само \\
+    \hline
+    Влияние на \texttt{Ready} & Определяет значение \texttt{Ready} пода и его \texttt{READY} в \texttt{kubectl get pods} & Не влияет на \texttt{Ready}, но может вызвать \texttt{CrashLoopBackOff} при постоянных сбоях \\
+    \hline
+  \end{tabular}
+\end{table}
+
+Пример: если база данных временно недоступна, readiness-проба не 
+проходит, и под перестаёт получать запросы, но не 
+перезапускается. Если же процесс приложения завис и не отвечает, 
+liveness-проба не проходит несколько раз подряд, и контейнер 
+перезапускается. В данной работе обе пробы используют 
+\texttt{/health}, как указано в задании. В промышленной 
+эксплуатации для liveness обычно выбирают более лёгкую 
+проверку без зависимостей, чтобы недоступность БД не 
+приводила к лишним перезапускам приложения.
+
+Для наглядности был проверен список эндпоинтов \texttt{Service}, 
+в который попадают только готовые поды (рисунок~\ref{fig:code20}).
+
+\reportscreenshot{Screenshot_20.png}{Проверка}{fig:code20}
+
+Пока под готов, его адрес присутствует в \texttt{ENDPOINTS}, а в 
+\texttt{kubectl get pods} столбец \texttt{READY} равен \texttt{1/1}.
+
+\section{Бонус. Ingress}
+
+Для доступа к приложению по имени хоста вместо адреса и порта 
+настроен \texttt{Ingress}. Он принимает HTTP-запросы с хостом 
+\texttt{matveev.local} и направляет их на \texttt{Service} 
+приложения. Работу \texttt{Ingress} обеспечивает контроллер 
+\texttt{ingress-nginx}, который включается аддоном minikube.
+
+Включение аддона изображено на рисунке~\ref{fig:code21}.
+
+\reportscreenshot{Screenshot_21.png}{Включение}{fig:code21}
+
+Под контроллера \texttt{ingress-nginx-controller} находится в 
+состоянии \texttt{Running}.
+
+Файл \texttt{k8s/app-ingress.yaml} изображен
+ на рисунке~\ref{fig:code22}.
+
+\reportscreenshot{Screenshot_22.png}{Файл}{fig:code22}
+
+Правило отправляет весь трафик с хостом \texttt{matveev.local} 
+на \texttt{Service} \texttt{matveev-assistant}, порт 8059. 
+Класс \texttt{nginx} указывает, какой контроллер обрабатывает 
+этот ресурс.
+
+Применение и проверка изображены на рисунке~\ref{fig:code23}.
+
+\reportscreenshot{Screenshot_23.png}{Терминал}{fig:code23}
+
+Строка в файле \texttt{/etc/hosts} сопоставляет имя 
+\texttt{matveev.local} с адресом кластера, потому что в 
+публичном DNS такого имени нет. При драйвере Docker на Linux 
+адрес \texttt{minikube ip} может быть недоступен напрямую. В 
+этом случае в отдельном терминале запускается 
+\texttt{minikube tunnel}, а в \texttt{/etc/hosts} указывается 
+адрес \texttt{127.0.0.1}.
+
+\texttt{NodePort} открывает отдельный порт на каждой ноде для 
+каждого сервиса, из-за чего адреса получаются неудобными 
+(\texttt{ip:30059}). \texttt{Ingress} работает на уровне HTTP: 
+один входной адрес обслуживает много сервисов, маршрутизация 
+идёт по имени хоста и пути, а на контроллере можно настроить 
+TLS и другие правила. Для этого и нужен отдельный контроллер: 
+сам ресурс \texttt{Ingress} только описывает правила, а выполняет 
+их \texttt{ingress-nginx}.
+
+\reportelement{Заключение}
+
+В ходе работы приложение на FastAPI, база данных PostgreSQL и кэш 
+Redis, которые в ЛР№4 запускались через Docker Compose, 
+развёрнуты в локальном кластере Kubernetes (minikube). 
+База данных и кэш запущены отдельными \texttt{Deployment} с 
+\texttt{Service} типа \texttt{ClusterIP}, а данные PostgreSQL 
+хранятся в \texttt{PersistentVolumeClaim}, поэтому переживают 
+пересоздание пода.
+
+Конфигурация отделена от образа, несекретные параметры
+вынесены в \texttt{ConfigMap}, а чувствительные в 
+\texttt{Secret}. Приложение доступно с хоста через 
+\texttt{Service} типа \texttt{NodePort}. Проверка подтвердила 
+корректную работу всех эндпоинтов.
+
+Пробы readiness и liveness позволяют кластеру управлять жизненным 
+циклом приложения: неготовый под не получает трафик, а зависший 
+контейнер перезапускается. В качестве бонуса настроен 
+\texttt{Ingress}, через который приложение доступно по имени 
+хоста \texttt{matveev.local}.
+
+Работа показала, как привычные по Docker Compose понятия 
+соотносятся с ресурсами Kubernetes: сервис с именем становится 
+\texttt{Service}, переменные окружения и тома "--- 
+\texttt{ConfigMap}, \texttt{Secret} и 
+\texttt{PersistentVolumeClaim}, а проверка здоровья "--- 
+пробами. Полученные навыки послужат основой для дальнейшей 
+работы с оркестрацией контейнеров.
+
+% Оставьте только использованные источники и цитируйте их в тексте.
+\begin{thebibliography}{9}
+  \bibitem{docker-docs}
+  Docker Documentation: документация Docker.
+  URL: \url{https://docs.docker.com/}
+  (дата обращения: 9.11.2026).
+\end{thebibliography}
