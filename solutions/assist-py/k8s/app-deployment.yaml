@@ -1,0 +1,80 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: matveev-assistant
+  labels:
+    app: matveev-assistant
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: matveev-assistant
+  template:
+    metadata:
+      labels:
+        app: matveev-assistant
+    spec:
+      containers:
+        - name: assistant
+          image: matveev-assistant:v5
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8059
+          env:
+            # из ConfigMap
+            - name: APP_OWNER
+              valueFrom:
+                configMapKeyRef:
+                  name: matveev-config
+                  key: APP_OWNER
+            - name: PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: matveev-config
+                  key: PORT
+            - name: REDIS_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: matveev-config
+                  key: REDIS_URL
+            - name: CACHE_TTL
+              valueFrom:
+                configMapKeyRef:
+                  name: matveev-config
+                  key: CACHE_TTL
+            - name: POSTGRES_USER
+              valueFrom:
+                configMapKeyRef:
+                  name: matveev-config
+                  key: POSTGRES_USER
+            - name: POSTGRES_DB
+              valueFrom:
+                configMapKeyRef:
+                  name: matveev-config
+                  key: POSTGRES_DB
+            # из Secret
+            - name: APP_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: matveev-secret
+                  key: APP_SECRET
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: matveev-secret
+                  key: POSTGRES_PASSWORD
+            # $(ИМЯ) подставляет переменные, объявленные выше в этом списке
+            - name: DATABASE_URL
+              value: postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@matveev-postgres:5432/$(POSTGRES_DB)
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8059
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8059
+            initialDelaySeconds: 15
+            periodSeconds: 20
