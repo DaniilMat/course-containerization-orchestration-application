@@ -1,12 +1,14 @@
-from contextlib import asynccontextmanager, closing
+from contextlib import closing
+from datetime import datetime
 import json
 import os
-import time
+import socket
 
 import httpx
 import psycopg2
 import redis
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 OWNER = os.getenv("APP_OWNER", "anonymous")
@@ -14,7 +16,20 @@ SECRET_KEY = os.getenv("APP_SECRET", "default_secret")
 DATABASE_URL = os.getenv("DATABASE_URL")
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 CACHE_TTL = int(os.getenv("CACHE_TTL", "120"))
-redis_client = redis.from_url(REDIS_URL, decode_responses=True)
+HOSTNAME = socket.gethostname()  # в Kubernetes это имя пода
+
+redis_client = redis.from_url(
+    REDIS_URL,
+    decode_responses=True,
+    socket_connect_timeout=2,
+    socket_timeout=2,
+)
+
+app = FastAPI(title="Personal Assistant")
+
+
+class Note(BaseModel):
+    text: str
 
 
 def db_exec(query, params=None, fetch=False):
@@ -25,29 +40,11 @@ def db_exec(query, params=None, fetch=False):
             return cur.fetchall() if fetch else None
 
 
-def init_db():
-    for _ in range(10):
-        try:
-            db_exec(
-                "CREATE TABLE IF NOT EXISTS notes "
-                "(id SERIAL PRIMARY KEY, text TEXT NOT NULL)"
-            )
-            return
-        except Exception:
-            time.sleep(2)
-
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    init_db()
-    yield
-
-
-app = FastAPI(title="Personal Assistant", lifespan=lifespan)
-
-
-class Note(BaseModel):
-    text: str
+def ensure_table():
+    db_exec(
+        "CREATE TABLE IF NOT EXISTS notes "
+        "(id SERIAL PRIMARY KEY, text TEXT NOT NULL)"
+    )
 
 
 @app.get("/")
@@ -56,6 +53,8 @@ async def root():
         "message": f"👋 Привет, {OWNER}!",
         "service": "personal-assistant",
         "version": "1.0",
+        "hostname": HOSTNAME,
+        "server_time": datetime.now().isoformat(timespec="seconds"),
         "endpoints": ["/me", "/notes", "/weather/{city}", "/cache/stats", "/secret/{key}"],
     }
 
@@ -64,20 +63,29 @@ async def root():
 def health():
     try:
         db_exec("SELECT 1")
-        db = "connected"
+        db_ok = True
     except Exception:
-        db = "unavailable"
-    return {
-        "status": "healthy" if db == "connected" else "unhealthy",
+        db_ok = False
+    try:
+        redis_ok = bool(redis_client.ping())
+    except Exception:
+        redis_ok = False
+    ok = db_ok and redis_ok
+    body = {
+        "status": "healthy" if ok else "unhealthy",
         "owner": OWNER,
-        "database": db,
+        "hostname": HOSTNAME,
+        "database": "connected" if db_ok else "unavailable",
+        "redis": redis_ok,
     }
+    return JSONResponse(body, status_code=200 if ok else 503)
 
 
 @app.get("/me")
 async def me():
     return {
         "owner": OWNER,
+        "hostname": HOSTNAME,
         "secret_prefix": SECRET_KEY[:6]
         if SECRET_KEY != "default_secret"
         else "NOT_SET",
@@ -113,11 +121,11 @@ WEATHER_CODES: dict[int, str] = {
 async def weather(city: str):
     cache_key = f"weather:{OWNER}:{city.lower()}"
 
-    # Проверяем кэш
     cached = redis_client.get(cache_key)
     if cached:
         data = json.loads(cached)
         data["source"] = "cache"
+        data["hostname"] = HOSTNAME
         return data
 
     try:
@@ -162,8 +170,8 @@ async def weather(city: str):
         # ошибки внешнего API в кэш не кладём
         return {"error": f"Failed to get weather: {type(e).__name__}: {e}"}
 
-    # Сохраняем в кэш
     redis_client.setex(cache_key, CACHE_TTL, json.dumps(result))
+    result["hostname"] = HOSTNAME
     return result
 
 
@@ -172,6 +180,7 @@ async def cache_stats():
     keys = redis_client.keys(f"weather:{OWNER}:*")
     return {
         "owner": OWNER,
+        "hostname": HOSTNAME,
         "ttl_seconds": CACHE_TTL,
         "cached_count": len(keys),
         "cached_cities": sorted(k.split(":")[-1] for k in keys),
@@ -180,17 +189,19 @@ async def cache_stats():
 
 @app.post("/notes")
 def create_note(note: Note):
+    ensure_table()
     rows = db_exec(
         "INSERT INTO notes (text) VALUES (%s) RETURNING id",
         (note.text,),
         fetch=True,
     )
     total = db_exec("SELECT COUNT(*) FROM notes", fetch=True)[0][0]
-    return {"status": "saved", "note_id": rows[0][0], "total": total}
+    return {"status": "saved", "note_id": rows[0][0], "total": total, "hostname": HOSTNAME}
 
 
 @app.get("/notes")
 def list_notes():
+    ensure_table()
     rows = db_exec("SELECT text FROM notes ORDER BY id", fetch=True)
     notes = [r[0] for r in rows]
-    return {"notes": notes, "count": len(notes)}
+    return {"notes": notes, "count": len(notes), "hostname": HOSTNAME}
