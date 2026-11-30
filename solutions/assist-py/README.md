@@ -66,3 +66,27 @@ docker compose down
 docker compose -f docker-compose.scale.yml up -d --build --scale app=3
 docker compose -f docker-compose.scale.yml ps
 ```
+
+## Kubernetes
+
+Манифесты лежат в `k8s/`. Нужны `minikube` и `kubectl`.
+
+```bash
+minikube start --driver=docker
+docker build -t matveev-assistant:v5 .
+minikube image load matveev-assistant:v5
+
+cp k8s/app-secret.example.yaml k8s/app-secret.yaml   # впишите свои значения
+kubectl apply -f k8s/app-configmap.yaml -f k8s/app-secret.yaml
+kubectl apply -f k8s/postgres-pvc.yaml -f k8s/postgres-deployment.yaml -f k8s/postgres-service.yaml
+kubectl apply -f k8s/redis-deployment.yaml -f k8s/redis-service.yaml
+kubectl apply -f k8s/app-deployment.yaml -f k8s/app-service.yaml
+```
+
+Проверка:
+
+```bash
+kubectl get all
+minikube service matveev-assistant --url
+curl <url>/health
+```
