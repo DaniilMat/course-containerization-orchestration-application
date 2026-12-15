@@ -50,7 +50,7 @@ def ensure_table():
 @app.get("/")
 async def root():
     return {
-        "message": f"👋 Привет, {OWNER}!",
+        "message": f"👋 Салам, {OWNER}!",
         "service": "personal-assistant",
         "version": "1.0",
         "hostname": HOSTNAME,
