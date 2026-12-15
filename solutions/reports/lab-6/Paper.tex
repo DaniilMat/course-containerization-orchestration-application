@@ -1,0 +1,185 @@
+% Замените поясняющий текст собственными результатами.
+% В шаблоне нет готового решения и обязательных внешних изображений.
+\reportelement{Введение}
+
+Цель: развернуть приложение из ЛР №4 в кластере Kubernetes из двух машин; персональные параметры указаны в таблице~\ref{tab:parameters}.
+
+\begin{table}[H]
+  \caption{Персональные параметры}\label{tab:parameters}
+  \centering
+  \begin{tabularx}{\textwidth}{|p{0.46\textwidth}|X|}
+    \hline
+    Параметр & Значение\\ \hline
+    Номер ИСУ & \StudentISU\\ \hline
+    NodePort приложения & 30059\\ \hline
+    Персональный префикс & matveev\\ \hline
+    Секретный ключ & secret59matveev\\ \hline
+    Имя базы данных & matveev59\\ \hline
+    Вторая машина кластера & 2 виртуальные машины Debian (индивидуальное выполнение)\\ \hline
+  \end{tabularx}
+\end{table}
+
+Результат хранится в ветке \texttt{lab-\LabNumber} форка:
+\url{\RepositoryURL}. Успешный запуск GitHub Actions: \url{\ActionsURL}.
+
+\chapter{Ход работы}
+
+\section{Настройка сети двух виртуальных машин в VirtualBox}
+
+Кластер развёрнут на двух виртуальных машинах с ОС Debian в VirtualBox (по 2 vCPU и не менее 2 ГБ ОЗУ на каждую машину). Вторая ВМ создана полным клонированием первой с генерацией новых MAC-адресов для всех сетевых адаптеров.
+
+Для стабильного выхода в интернет и прямой двусторонней связи между узлами на обеих ВМ настроены два сетевых адаптера:
+\begin{itemize}
+  \item Адаптер 1 --- \texttt{NAT} (выход в интернет для загрузки k3s и контейнерных образов из GHCR);
+  \item Адаптер 2 --- \texttt{Виртуальный адаптер хоста (Host-Only Adapter)}, объединяющий обе ВМ и хост в общую подсеть \texttt{192.168.56.0/24} (интерфейс \texttt{\HostOnlyIface}).
+\end{itemize}
+
+На обеих ВМ отключён файрвол \texttt{ufw} для свободного прохождения портов k3s: TCP \texttt{6443}, \texttt{10250}, \texttt{30000--32767} и UDP \texttt{8472} (Flannel VXLAN). Сетевая конфигурация узлов приведена в таблице~\ref{tab:network}.
+
+\begin{table}[H]
+  \caption{Схема сети кластера}\label{tab:network}
+  \centering
+  \begin{tabularx}{\textwidth}{|p{0.25\textwidth}|p{0.22\textwidth}|p{0.19\textwidth}|X|}
+    \hline
+    Имя узла & Среда & IP-адрес (Host-Only) & Подключение и роль\\ \hline
+    \texttt{matveev-master} & ВМ №1 (Debian) & \MasterIP & NAT + Host-Only (\texttt{\HostOnlyIface}); control plane, метка \texttt{role=db}\\ \hline
+    \texttt{matveev-worker} & ВМ №2 (Debian) & \WorkerIP & NAT + Host-Only (\texttt{\HostOnlyIface}); worker, метка \texttt{role=app}\\ \hline
+  \end{tabularx}
+\end{table}
+
+Перед установкой k3s выполнена проверка IP-адресов и сетевой связности между машинами командами \texttt{ip -4 addr show} и \texttt{ping -c 3} (рисунок~\ref{fig:net_ping}).
+
+\reportscreenshot{Screenshot_1.png}{Проверка IP-адресов в сети Host-Only и двусторонней связности (ping) между ВМ}{fig:net_ping}
+
+\section{Развёртывание кластера k3s из двух узлов}
+
+На ВМ №1 (\texttt{matveev-master}) установлен \texttt{k3s server} с явным указанием имени узла, IP-адреса, TLS SAN и интерфейса Host-Only для Flannel:
+
+\begin{code}
+curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="server \
+--node-name matveev-master --node-ip 192.168.56.101 \
+--tls-san 192.168.56.101 --flannel-iface=enp0s8" sh -
+\end{code}
+
+После установки проверен статус узла \texttt{matveev-master} (рисунок~\ref{fig:k3s_master}) и получен токен присоединения из \texttt{/var/lib/rancher/k3s/server/node-\break token}.
+
+\reportscreenshot{Screenshot_2.png}{Проверка узла matveev-master после установки k3s server}{fig:k3s_master}
+
+На ВМ №2 (\texttt{matveev-worker}) проверена доступность API-сервера на порту 6443 командой \texttt{curl -k https://<IP\_master>:6443} и установлен \texttt{k3s agent} с указанием интерфейса \texttt{enp0s8}:
+
+\begin{code}
+curl -sfL https://get.k3s.io | K3S_URL=https://192.168.56.101:6443 \
+  K3S_TOKEN=<TOKEN> INSTALL_K3S_EXEC="agent \
+  --node-name matveev-worker --node-ip 192.168.56.103 \
+  --flannel-iface=enp0s8" sh -
+\end{code}
+
+Проверка доступности порта 6443 и статуса службы \texttt{k3s-agent} на ВМ №2 представлена на рисунке~\ref{fig:k3s_worker}.
+
+\reportscreenshot{Screenshot_3.png}{Проверка порта 6443 и статуса службы k3s-agent на matveev-worker}{fig:k3s_worker}
+
+На узле \texttt{matveev-master} выполнен перенос \texttt{/etc/rancher/k3s/k3s \break.yaml} в \texttt{\textasciitilde/.kube/config} для работы с обычным \texttt{kubectl}. Вывод \texttt{kubectl get nodes -o wide} подтвердил, что оба узла находятся в состоянии \texttt{Ready} с разными \texttt{INTERNAL-IP} (рисунок~\ref{fig:nodes_ready}).
+
+\reportscreenshot{Screenshot_4.png}{Вывод команды kubectl get nodes -o wide: оба узла в состоянии Ready}{fig:nodes_ready}
+
+Узлам назначены метки \texttt{role=db} (для \texttt{matveev-master}) и \break \texttt{role=app} (для \texttt{matveev-worker}), результат проверки представлен на рисунке~\ref{fig:node_labels}.
+
+\reportscreenshot{Screenshot_5.png}{Назначение меток role=db и role=app узлам кластера}{fig:node_labels}
+
+\textbf{Контрольный вопрос (задание 1.4):} почему PostgreSQL с \texttt{PersistentVolumeClaim} приходится привязывать к одному узлу, если используется storage-класс \texttt{local-path}?
+
+\textbf{Ответ:} Storage-класс \texttt{local-path} создаёт том на локальной файловой системе того конкретного узла, на котором был впервые запущен под. Эти данные не реплицируются на другие узлы кластера. Если планировщик Kubernetes перенесёт под PostgreSQL на другой узел, контейнер не сможет смонтировать существующий каталог с файлами базы данных. Привязка пода к узлу \texttt{matveev-master} через \texttt{nodeSelector: \{role: db\}} гарантирует, что база данных всегда запускается на одном и том же узле рядом со своими данными.
+
+\section{Настройка CI в GitHub Actions и публикация образа в GHCR}
+
+Из ветки \texttt{lab-5} создана ветка \texttt{lab-6}. В корне репозитория создан файл \texttt{.github/workflows/ci.yml}. Пайплайн состоит из двух последовательных задач: \texttt{test} (установка зависимостей и проверка синтаксиса Python) и \texttt{build-and-push} (мультиархитектурная сборка для \texttt{linux/amd64} и \texttt{linux/arm64} с публикацией в GHCR с тегами короткого SHA и \texttt{latest}).
+
+Полный текст файла изображен на рисунке~\ref{fig:7}.
+
+\reportscreenshot{Screenshot_7.png}{.github/workflows/ci.yml}{fig:7}
+
+После отправки изменений в ветку \texttt{lab-6} оба задания пайплайна завершились успешно (рисунок~\ref{fig:gh_actions}).
+
+\reportscreenshot{Screenshot_6.png}{Успешное выполнение пайплайна CI в GitHub Actions}{fig:gh_actions}
+
+\section{Развёртывание приложения на двух узлах и проверка работы}
+
+В каталоге \texttt{solutions/assist-py/k8s/} обновлены манифесты:
+\begin{itemize}
+  \item в \texttt{app-deployment.yaml} указан образ из GHCR с тегом короткого SHA, установлено \texttt{replicas: 4} и добавлено правило \break \texttt{topologySpreadConstraints} (\texttt{maxSkew: 1}, \texttt{topologyKey: \break kubernetes.io/hostname}, \texttt{whenUnsatisfiable: DoNotSchedule}) для равномерного распределения подов по узлам;
+  \item в \texttt{postgres-deployment.yaml} добавлен \texttt{nodeSelector: \{role: db\}} для закрепления БД \texttt{matveev59} за узлом \texttt{matveev-master};
+  \item в \texttt{app-service.yaml} задан \texttt{nodePort: 30059};
+  \item в \texttt{app-configmap.yaml} задано значение \texttt{APP\_OWNER: matveev}, а в \texttt{app-secret.yaml} используется секретный ключ \texttt{secret59matveev}.
+\end{itemize}
+
+После применения манифестов командой \texttt{kubectl apply -f k8s/} проверено распределение подов по узлам: по 2 пода \texttt{matveev-app} запущены на \texttt{matveev-master} и \texttt{matveev-worker}, а под PostgreSQL --- на \texttt{matveev-master} (рисунок~\ref{fig:pods_wide}).
+
+\reportscreenshot{Screenshot_8.png}{Вывод команды kubectl get pods -o wide: поды приложения распределены по обоим узлам}{fig:pods_wide}
+
+Выполнена проверка доступности сервиса через порт \texttt{30059} по IP-адресам обоих узлов и эндпоинту \texttt{/health}, подтверждено значение \texttt{APP\_OWNER: matveev} из ConfigMap (рисунок~\ref{fig:curl_owner}).
+
+\reportscreenshot{Screenshot_9.png}{Проверка доступности приложения с обоих узлов, /health и APP\_OWNER}{fig:curl_owner}
+
+Отправлены 10 последовательных запросов \texttt{GET /} на узел \break \texttt{matveev-worker}. Разные значения \texttt{hostname} в ответах подтверждают балансировку нагрузки между подами (рисунок~\ref{fig:load_balancing}).
+
+\reportscreenshot{Screenshot_10.png}{Проверка балансировки запросов (разные значения hostname)}{fig:load_balancing}
+
+При обращении к \texttt{/weather/Moscow} первый запрос через master вернул \texttt{"source": "api"}, а повторный через worker --- \texttt{"source": "cache"}, что подтверждает работу общего кэша Redis. Заметка, созданная через \texttt{POST /notes} на master, успешно прочитана через \texttt{GET /notes} на worker (рисунок~\ref{fig:cache_and_db}).
+
+\reportscreenshot{Screenshot_11.png}{Проверка кэширования погоды в Redis и сохранения заметок в PostgreSQL}{fig:cache_and_db}
+
+\section{Обновление приложения (Rolling Update) и откат}
+
+В код обработчика \texttt{GET /} внесено изменение текста приветствия (салам вместо привет), изменения отправлены в ветку \texttt{lab-6}. GitHub Actions автоматически собрал и опубликовал обновлённый образ с новым коротким SHA (рисунок~\ref{fig:gh_actions_v2}).
+
+\reportscreenshot{Screenshot_12.png}{Успешная сборка обновлённой версии образа в GitHub Actions}{fig:gh_actions_v2}
+
+Выполнено плавное обновление деплоймента командой \texttt{kubectl set image deployment/matveev-app} с новым коротким SHA, проконтролирован статус \texttt{kubectl rollout status} и проверен обновлённый ответ \texttt{GET /} (рисунок~\ref{fig:rolling_update}).
+
+\reportscreenshot{Screenshot_13.png}{Выполнение rolling update и проверка нового ответа приложения}{fig:rolling_update}
+
+Далее просмотрена история ревизий (\texttt{kubectl rollout history}) и выполнен откат к предыдущей версии (\texttt{kubectl rollout undo}), после чего \texttt{curl} подтвердил возврат исходного ответа (рисунок~\ref{fig:rollout_undo}).
+
+\reportscreenshot{Screenshot_14.png}{История ревизий, откат версии и проверка возврата предыдущего ответа}{fig:rollout_undo}
+
+\textbf{Контрольный вопрос (задание 4.3):} почему в манифесте для production лучше использовать тег с SHA (или digest), а не \texttt{latest}?
+
+\textbf{Ответ:} Тег \texttt{latest} является изменяемым (mutable): он не фиксирует конкретную версию кода и делает развёртывание невоспроизводимым. При политике \texttt{imagePullPolicy: IfNotPresent} узлы кластера могут использовать устаревший локальный кэш образа с тем же тегом \texttt{latest} вместо скачивания новой версии. Использование тега с коротким SHA коммита или SHA-256 digest однозначно идентифицирует артефакт сборки, обеспечивает предсказуемость обновлений и корректную работу механизма откатов.
+
+Отразил обновление образа в самом репозитории - обновил тег в k8s/app-deployment.yaml отдельным коммитом.
+
+\section{Проверка отказоустойчивости и финальный артефакт}
+
+На ВМ №2 (\texttt{matveev-worker}) выполнена остановка агента командой \texttt{sudo systemctl stop k3s-agent}. Через 1--2 минуты на \texttt{matveev-master} зафиксировано состояние кластера (рисунок~\ref{fig:worker_down}).
+
+\reportscreenshot{Screenshot_15.png}{Состояние узлов и подов при отключении k3s-agent на matveev-worker}{fig:worker_down}
+
+\textbf{Наблюдения (задание 5.1):}
+\begin{itemize}
+  \item примерно через 40 секунд узел \texttt{matveev-worker} перешёл в состояние \texttt{NotReady};
+  \item поды приложения, работавшие на \texttt{matveev-worker}, перестали обслуживать трафик;
+  \item из-за жёсткого ограничения \texttt{topologySpreadConstraints} (\texttt{maxSkew: 1}, \texttt{whenUnsatisfiable: DoNotSchedule}) новые реплики, предназначенные для второго узла, остались в состоянии \texttt{Pending};
+  \item сервис продолжил оставаться доступным через узел \texttt{matveev-master} за счёт оставшихся там двух реплик приложения, а также работающего PostgreSQL.
+\end{itemize}
+
+После выполнения \texttt{sudo systemctl start k3s-agent} на ВМ №2 узел \texttt{matveev-worker} вернулся в состояние \texttt{Ready}, а недостающие поды автоматически запустились.
+
+Итоговое состояние кластера (дата и время, пользователь и хост, два узла \texttt{Ready}, поды на обоих узлах, NodePort \texttt{30059} и образ с тегом-SHA) зафиксировано на рисунке~\ref{fig:final_artifact}.
+
+\reportscreenshot{Screenshot_16.png}{Финальный артефакт выполнения лабораторной работы №6}{fig:final_artifact}
+
+% ============================================================================
+% ЗАКЛЮЧЕНИЕ
+% ============================================================================
+\reportelement{Заключение}
+
+В ходе лабораторной работы №6 был развёрнут двухузловой кластер k3s на двух виртуальных машинах Debian в VirtualBox (\texttt{matveev-master} и \texttt{matveev-worker}), настроен CI-пайплайн в GitHub Actions с автоматической проверкой синтаксиса и публикацией мультиархитектурного образа в GHCR. Приложение развёрнуто с равномерным распределением четырёх реплик по обоим узлам, проверена работа балансировки, общего кэша Redis и базы данных PostgreSQL \texttt{matveev59}. Также успешно отработаны процедуры rolling update, отката версии и восстановления кластера после временного отключения рабочего узла.
+
+% ============================================================================
+% СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ
+% ============================================================================
+\begin{thebibliography}{9}
+  \bibitem{k3s} K3s --- Lightweight Kubernetes Documentation [Электронный ресурс]. --- URL: \url{https://docs.k3s.io/} (дата обращения: 14.12.2026).
+  \bibitem{k8s} Kubernetes Documentation: Pod Topology Spread Constraints [Электронный ресурс]. --- URL: \url{https://kubernetes.io/docs/concepts/scheduling-eviction/topology-spread-constraints/} (дата обращения: 14.12.2026).
+  \bibitem{gha} GitHub Actions Documentation [Электронный ресурс]. --- URL: \url{https://docs.github.com/en/actions} (дата обращения: 14.12.2026).
+\end{thebibliography}
