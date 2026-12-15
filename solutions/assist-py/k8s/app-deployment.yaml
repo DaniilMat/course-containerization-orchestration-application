@@ -5,7 +5,12 @@ metadata:
   labels:
     app: matveev-assistant
 spec:
-  replicas: 1
+  replicas: 4
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: matveev-assistant
@@ -14,9 +19,16 @@ spec:
       labels:
         app: matveev-assistant
     spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app: matveev-assistant
       containers:
         - name: assistant
-          image: matveev-assistant:v5
+          image: ghcr.io/daniilmat/course-containerization-orchestration-application:sha-7e3957e
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8059
